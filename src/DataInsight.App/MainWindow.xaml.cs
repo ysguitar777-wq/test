@@ -1,4 +1,6 @@
 using System.Windows;
+using DataInsight.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DataInsight.App;
@@ -13,7 +15,9 @@ public partial class MainWindow : Window
         services.AddBlazorWebViewDeveloperTools();
 #endif
         AppServices.Configure(services);
-        Resources.Add("services", services.BuildServiceProvider());
+        var provider = services.BuildServiceProvider();
+        DatabaseInitializer.EnsureCreated(provider.GetRequiredService<IDbContextFactory<AppDbContext>>());
+        Resources.Add("services", provider);
 
         InitializeComponent();
     }

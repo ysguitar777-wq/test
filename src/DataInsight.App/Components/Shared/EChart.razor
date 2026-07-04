@@ -1,0 +1,38 @@
+@namespace DataInsight.App.Components.Shared
+@using System.Text.Json
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div id="@_id" class="echart" style="height:@(Height)px"></div>
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private readonly string _id = $"chart-{Guid.NewGuid():N}";
+
+    [Parameter] public object? Option { get; set; }
+    [Parameter] public int Height { get; set; } = 360;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Option is null)
+        {
+            return;
+        }
+
+        await JS.InvokeVoidAsync("dataInsightCharts.render", _id,
+            JsonSerializer.Serialize(Option, JsonOptions));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("dataInsightCharts.dispose", _id);
+        }
+        catch (JSDisconnectedException)
+        {
+            // WebView 破棄後は何もしない
+        }
+    }
+}

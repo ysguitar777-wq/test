@@ -1,0 +1,628 @@
+@namespace DataInsight.App.Components.Screens
+@using System.IO
+@using Microsoft.Extensions.Logging
+@inject AppState State
+@inject DataImporter Importer
+@inject ProjectStore Store
+@inject IFilePicker FilePicker
+@inject ILogger<WizardScreen> Logger
+
+<header class="top-bar">
+    <button class="ghost" @onclick="() => State.GoHome()">← ホーム</button>
+    <span class="brand">新しい分析</span>
+    <span class="spacer"></span>
+    <span class="muted">@State.CurrentUser?.UserName さん</span>
+</header>
+
+<main class="content">
+    <ol class="steps">
+        @for (var i = 1; i <= StepTitles.Length; i++)
+        {
+            var n = i;
+            <li class="@(W.Step == n ? "current" : W.Step > n ? "done" : "")">
+                <span class="step-no">@n</span>@StepTitles[n - 1]
+            </li>
+        }
+    </ol>
+
+    @if (_error is not null)
+    {
+        <div class="error-banner">@_error <button class="ghost small" @onclick="() => _error = null">×</button></div>
+    }
+
+    @switch (W.Step)
+    {
+        case 1:
+            <section class="panel">
+                <h3>分析するファイルを選ぶ</h3>
+                <p class="muted">CSV / TSV / Excel (.xlsx) / JSON に対応。文字コード（UTF-8 / Shift_JIS）と列の型は自動判定します。</p>
+                <div class="row">
+                    <input class="grow" @bind="_filePath" placeholder="ファイルパス（例: C:\data\kakeibo.csv）" />
+                    <button @onclick="Browse">参照...</button>
+                    <button class="primary" disabled="@string.IsNullOrWhiteSpace(_filePath)" @onclick="ImportFile">取り込む</button>
+                </div>
+
+                @if (W.Import is not null)
+                {
+                    <div class="import-summary">
+                        <p>
+                            ✅ <strong>@W.Import.SourceFileName</strong> を取り込みました —
+                            @W.Import.Table.RowCount.ToString("N0") 行 × @W.Import.Table.ColumnCount 列
+                            @if (W.Import.EncodingName is not null)
+                            {
+                                <span class="muted">（@W.Import.EncodingName）</span>
+                            }
+                        </p>
+                        @foreach (var warning in W.Import.Warnings)
+                        {
+                            <p class="warn">⚠ @warning</p>
+                        }
+                    </div>
+                }
+            </section>
+            break;
+
+        case 2:
+            <section class="panel">
+                <h3>データの状態を確認する</h3>
+                @if (W.Profile is not null)
+                {
+                    <div class="chip-row">
+                        <span class="stat-chip @(TotalMissing > 0 ? "warn" : "")">欠損セル @TotalMissing.ToString("N0")</span>
+                        <span class="stat-chip @(W.Profile.DuplicateRowCount > 0 ? "warn" : "")">重複行 @W.Profile.DuplicateRowCount.ToString("N0")</span>
+                        <span class="stat-chip @(TotalMismatch > 0 ? "warn" : "")">型不一致セル @TotalMismatch.ToString("N0")</span>
+                    </div>
+                    <table class="meta-table">
+                        <thead>
+                            <tr><th>列名</th><th>型（変更可）</th><th>欠損</th><th>型不一致</th><th>ユニーク</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var column in W.Profile.Columns)
+                            {
+                                <tr>
+                                    <td>@column.Name</td>
+                                    <td>
+                                        <select value="@column.Type" @onchange="e => ChangeType(column.Name, e.Value?.ToString())">
+                                            @foreach (var type in Enum.GetValues<ColumnType>())
+                                            {
+                                                <option value="@type">@ConvertTypeStep.TypeLabel(type)</option>
+                                            }
+                                        </select>
+                                    </td>
+                                    <td class="@(column.MissingCount > 0 ? "warn" : "")">@column.MissingCount.ToString("N0")</td>
+                                    <td class="@(column.TypeMismatchCount > 0 ? "warn" : "")">@column.TypeMismatchCount.ToString("N0")</td>
+                                    <td>@column.UniqueCount.ToString("N0")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+                <DataTablePreview Frame="CurrentFrame" MaxRows="50" />
+            </section>
+            break;
+
+        case 3:
+            <section class="panel">
+                <h3>データを整形する（必要なら）</h3>
+                <div class="op-builder">
+                    <select @bind="_opKind">
+                        <option value="filter">フィルタ</option>
+                        <option value="rename">列名の変更</option>
+                        <option value="aggregate">集計</option>
+                        <option value="dedupe">重複行を削除</option>
+                        <option value="dropmissing">欠損行を削除</option>
+                    </select>
+
+                    @if (_opKind == "rename")
+                    {
+                        <select @bind="_opColumn">@ColumnOptions</select>
+                        <span>→</span>
+                        <input @bind="_opNewName" placeholder="新しい列名" />
+                    }
+                    else if (_opKind == "filter")
+                    {
+                        <select @bind="_opColumn">@ColumnOptions</select>
+                        <select @bind="_filterOp">
+                            <option value="Equals">に一致</option>
+                            <option value="NotEquals">以外</option>
+                            <option value="GreaterThan">より大きい</option>
+                            <option value="LessThan">より小さい</option>
+                            <option value="Contains">を含む</option>
+                            <option value="NotMissing">が欠損でない</option>
+                        </select>
+                        @if (_filterOp != "NotMissing")
+                        {
+                            <input @bind="_filterValue" placeholder="値" />
+                        }
+                    }
+                    else if (_opKind == "aggregate")
+                    {
+                        <select @bind="_aggGroupBy">@ColumnOptions</select>
+                        <span>ごとに</span>
+                        <select @bind="_aggTarget">@ColumnOptions</select>
+                        <span>を</span>
+                        <select @bind="_aggFunc">
+                            @foreach (var f in Enum.GetValues<AggregateFunction>())
+                            {
+                                <option value="@f">@AggregateStep.FunctionLabel(f)</option>
+                            }
+                        </select>
+                    }
+                    else if (_opKind == "dropmissing")
+                    {
+                        <select @bind="_opColumn">
+                            <option value="">（いずれかの列）</option>
+                            @foreach (var column in CurrentFrame!.Columns)
+                            {
+                                <option value="@column.Name">@column.Name</option>
+                            }
+                        </select>
+                    }
+
+                    <button class="primary" @onclick="ApplyOp">適用</button>
+                </div>
+
+                @if (W.Pipeline!.Steps.Count > 0)
+                {
+                    <div class="history">
+                        <h4>変換履歴</h4>
+                        <ol>
+                            @foreach (var step in W.Pipeline.Steps)
+                            {
+                                <li>@step.Describe()</li>
+                            }
+                        </ol>
+                        <button class="ghost" @onclick="Undo">↩ 直前の操作を取り消す</button>
+                    </div>
+                }
+
+                <DataTablePreview Frame="CurrentFrame" MaxRows="50" />
+            </section>
+            break;
+
+        case 4:
+            <section class="panel">
+                <h3>統計とグラフで眺める</h3>
+                <details open>
+                    <summary>基本統計</summary>
+                    <div class="table-scroll">
+                        <table class="meta-table">
+                            <thead>
+                                <tr><th>列</th><th>型</th><th>件数</th><th>欠損</th><th>ユニーク</th><th>平均</th><th>中央値</th><th>標準偏差</th><th>最小</th><th>最大</th><th>上位カテゴリ</th></tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var s in Stats)
+                                {
+                                    <tr>
+                                        <td>@s.Name</td>
+                                        <td>@ConvertTypeStep.TypeLabel(s.Type)</td>
+                                        <td>@s.Count.ToString("N0")</td>
+                                        <td>@s.MissingCount.ToString("N0")</td>
+                                        <td>@s.UniqueCount.ToString("N0")</td>
+                                        <td>@Num(s.Mean)</td>
+                                        <td>@Num(s.Median)</td>
+                                        <td>@Num(s.StdDev)</td>
+                                        <td>@(s.Type == ColumnType.DateTime ? Date(s.MinDate) : Num(s.Min))</td>
+                                        <td>@(s.Type == ColumnType.DateTime ? Date(s.MaxDate) : Num(s.Max))</td>
+                                        <td class="small">@string.Join(" / ", s.TopCategories.Take(3).Select(c => $"{c.Value}({c.Count})"))</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+
+                <div class="chart-builder">
+                    <select @bind="_chartKind">
+                        <option value="bar">棒（カテゴリ別合計）</option>
+                        <option value="line">折れ線（時系列）</option>
+                        <option value="histogram">ヒストグラム（分布）</option>
+                        <option value="scatter">散布図（数値×数値）</option>
+                    </select>
+
+                    @if (_chartKind == "bar")
+                    {
+                        <select @bind="_chartCol1">@CategoryOptions</select>
+                        <span>別の</span>
+                        <select @bind="_chartCol2">@NumericOptions</select>
+                    }
+                    else if (_chartKind == "line")
+                    {
+                        <select @bind="_chartCol1">@DateOptions</select>
+                        <span>ごとの</span>
+                        <select @bind="_chartCol2">@NumericOptions</select>
+                    }
+                    else if (_chartKind == "histogram")
+                    {
+                        <select @bind="_chartCol1">@NumericOptions</select>
+                    }
+                    else
+                    {
+                        <select @bind="_chartCol1">@NumericOptions</select>
+                        <span>×</span>
+                        <select @bind="_chartCol2">@NumericOptions</select>
+                    }
+                </div>
+
+                @if (ChartOption is not null)
+                {
+                    <EChart Option="ChartOption" Height="380" />
+                }
+                else
+                {
+                    <p class="muted">このグラフに必要な列（@ChartHint）がありません。別の種類を選んでください。</p>
+                }
+            </section>
+            break;
+
+        case 5:
+            <section class="panel">
+                <h3>データからの示唆</h3>
+                @if (W.Insights.Count == 0)
+                {
+                    <div class="empty-state">
+                        <h3>目立った示唆は見つかりませんでした</h3>
+                        <p>データが小さい、または値が安定している可能性があります。整形（ステップ3）で対象を絞ると見つかることがあります。</p>
+                    </div>
+                }
+                else
+                {
+                    <p class="muted">@W.Insights.Count 件の示唆が見つかりました。重要度の高い順に表示しています。</p>
+                    <div class="insight-list">
+                        @foreach (var insight in W.Insights)
+                        {
+                            <InsightCard Title="@insight.Title"
+                                         Explanation="@insight.Explanation"
+                                         TypeLabel="@Insight.TypeLabel(insight.Type)"
+                                         SeverityKey="@InsightCard.SeverityToKey(insight.Severity.ToString())"
+                                         SeverityLabel="@InsightCard.SeverityToLabel(insight.Severity.ToString())"
+                                         Evidence="insight.Evidence" />
+                        }
+                    </div>
+                }
+            </section>
+            break;
+
+        case 6:
+            <section class="panel">
+                <h3>次の行動とプロジェクト保存</h3>
+                @if (W.Insights.Count > 0)
+                {
+                    <p class="muted">保存すると、以下の行動リストにチェックを付けて進捗を管理できます。</p>
+                    <div class="action-preview">
+                        @foreach (var insight in W.Insights)
+                        {
+                            <div class="action-group">
+                                <h4>@insight.Title</h4>
+                                <ul>
+                                    @foreach (var action in ActionSuggester.Suggest(insight))
+                                    {
+                                        <li><strong>@action.Title</strong><br /><span class="muted">@action.Description</span></li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+                    </div>
+                }
+
+                <div class="save-form">
+                    <label>プロジェクト名</label>
+                    <input @bind="W.ProjectName" />
+                    <label>データセット名</label>
+                    <input @bind="W.DatasetName" />
+                    <button class="primary" disabled="@(_busy || string.IsNullOrWhiteSpace(W.ProjectName))" @onclick="SaveAsync">
+                        プロジェクトを保存する
+                    </button>
+                </div>
+            </section>
+            break;
+    }
+
+    <div class="wizard-nav">
+        @if (W.Step > 1)
+        {
+            <button class="ghost" @onclick="Back">← 戻る</button>
+        }
+        <span class="spacer"></span>
+        @if (W.Step < 6)
+        {
+            <button class="primary" disabled="@(!CanNext)" @onclick="Next">次へ →</button>
+        }
+    </div>
+</main>
+
+@code {
+    private static readonly string[] StepTitles =
+    {
+        "ファイル選択", "プレビューと型", "整形", "分析とグラフ", "示唆", "行動と保存",
+    };
+
+    private WizardState W => State.Wizard!;
+    private DataFrame? CurrentFrame => W.Pipeline?.Current;
+
+    private string? _error;
+    private string? _filePath;
+    private bool _busy;
+
+    // ステップ3: 整形
+    private string _opKind = "filter";
+    private string _opColumn = string.Empty;
+    private string _opNewName = string.Empty;
+    private string _filterOp = "Equals";
+    private string _filterValue = string.Empty;
+    private string _aggGroupBy = string.Empty;
+    private string _aggTarget = string.Empty;
+    private string _aggFunc = "Sum";
+
+    // ステップ4: グラフ
+    private string _chartKind = "bar";
+    private string _chartCol1 = string.Empty;
+    private string _chartCol2 = string.Empty;
+
+    private IReadOnlyList<ColumnStatistics> Stats =>
+        CurrentFrame is null ? Array.Empty<ColumnStatistics>() : StatisticsCalculator.Calculate(CurrentFrame);
+
+    private int TotalMissing => W.Profile?.Columns.Sum(c => c.MissingCount) ?? 0;
+    private int TotalMismatch => W.Profile?.Columns.Sum(c => c.TypeMismatchCount) ?? 0;
+
+    private IEnumerable<string> NumericColumns => CurrentFrame?.Columns
+        .Where(c => c.Type is ColumnType.Integer or ColumnType.Decimal).Select(c => c.Name) ?? Array.Empty<string>();
+
+    private IEnumerable<string> DateColumns => CurrentFrame?.Columns
+        .Where(c => c.Type == ColumnType.DateTime).Select(c => c.Name) ?? Array.Empty<string>();
+
+    private IEnumerable<string> CategoryColumns => CurrentFrame?.Columns
+        .Where(c => c.Type is ColumnType.String or ColumnType.Boolean).Select(c => c.Name) ?? Array.Empty<string>();
+
+    private RenderFragment ColumnOptions => builder =>
+    {
+        var i = 0;
+        foreach (var column in CurrentFrame?.Columns ?? new List<ColumnInfo>())
+        {
+            builder.OpenElement(i++, "option");
+            builder.AddAttribute(i++, "value", column.Name);
+            builder.AddContent(i++, column.Name);
+            builder.CloseElement();
+        }
+    };
+
+    private RenderFragment NumericOptions => OptionsOf(NumericColumns);
+    private RenderFragment DateOptions => OptionsOf(DateColumns);
+    private RenderFragment CategoryOptions => OptionsOf(CategoryColumns);
+
+    private static RenderFragment OptionsOf(IEnumerable<string> names) => builder =>
+    {
+        var i = 0;
+        foreach (var name in names)
+        {
+            builder.OpenElement(i++, "option");
+            builder.AddAttribute(i++, "value", name);
+            builder.AddContent(i++, name);
+            builder.CloseElement();
+        }
+    };
+
+    private string ChartHint => _chartKind switch
+    {
+        "bar" => "カテゴリ列と数値列",
+        "line" => "日付列と数値列",
+        "histogram" => "数値列",
+        _ => "数値列2つ",
+    };
+
+    private object? ChartOption
+    {
+        get
+        {
+            if (CurrentFrame is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                switch (_chartKind)
+                {
+                    case "bar" when Has(_chartCol1, CategoryColumns) && Has(_chartCol2, NumericColumns):
+                        return ChartOptions.Bar(
+                            ChartDataBuilder.CategoryTotals(CurrentFrame, _chartCol1, _chartCol2), _chartCol2);
+                    case "line" when Has(_chartCol1, DateColumns) && Has(_chartCol2, NumericColumns):
+                        return ChartOptions.Line(
+                            ChartDataBuilder.TimeSeries(CurrentFrame, _chartCol1, _chartCol2, out _), _chartCol2);
+                    case "histogram" when Has(_chartCol1, NumericColumns):
+                        return ChartOptions.Histogram(
+                            ChartDataBuilder.Histogram(CurrentFrame, _chartCol1), _chartCol1);
+                    case "scatter" when Has(_chartCol1, NumericColumns) && Has(_chartCol2, NumericColumns):
+                        return ChartOptions.Scatter(
+                            ChartDataBuilder.Scatter(CurrentFrame, _chartCol1, _chartCol2), _chartCol1, _chartCol2);
+                    default:
+                        return null;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "チャート生成に失敗");
+                return null;
+            }
+        }
+    }
+
+    private static string Num(double? v) => v is null
+        ? "—"
+        : Math.Abs(v.Value) >= 100 ? v.Value.ToString("N0") : v.Value.ToString("0.##");
+
+    private static string Date(DateTime? d) => d?.ToString("yyyy-MM-dd") ?? "—";
+
+    private static bool Has(string name, IEnumerable<string> candidates)
+        => !string.IsNullOrEmpty(name) && candidates.Contains(name);
+
+    private bool CanNext => W.Step switch
+    {
+        1 => W.Import is not null,
+        _ => true,
+    };
+
+    private void Browse()
+    {
+        var path = FilePicker.PickFile(
+            "データファイル (*.csv;*.tsv;*.txt;*.xlsx;*.json)|*.csv;*.tsv;*.txt;*.xlsx;*.json|すべてのファイル (*.*)|*.*");
+        if (path is not null)
+        {
+            _filePath = path;
+        }
+    }
+
+    private void ImportFile()
+    {
+        _error = null;
+        try
+        {
+            var result = Importer.Import(_filePath!);
+            W.Import = result;
+            W.Pipeline = new TransformPipeline(result.Table);
+            W.Profile = TableProfiler.Profile(result.Table);
+            var baseName = Path.GetFileNameWithoutExtension(result.SourceFileName);
+            W.DatasetName = baseName;
+            W.ProjectName = $"{baseName} の分析";
+            ResetChartDefaults();
+        }
+        catch (ImportException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void ChangeType(string columnName, string? newTypeName)
+    {
+        if (newTypeName is null || !Enum.TryParse<ColumnType>(newTypeName, out var newType))
+        {
+            return;
+        }
+
+        ApplyStep(new ConvertTypeStep { Column = columnName, NewType = newType });
+    }
+
+    private void ApplyOp()
+    {
+        TransformStep? step = _opKind switch
+        {
+            "rename" => new RenameColumnStep { OldName = ColumnOrDefault(_opColumn), NewName = _opNewName },
+            "filter" => new FilterStep
+            {
+                Column = ColumnOrDefault(_opColumn),
+                Operator = Enum.Parse<FilterOperator>(_filterOp),
+                Value = _filterValue,
+            },
+            "aggregate" => new AggregateStep
+            {
+                GroupByColumn = ColumnOrDefault(_aggGroupBy),
+                TargetColumn = ColumnOrDefault(_aggTarget),
+                Function = Enum.Parse<AggregateFunction>(_aggFunc),
+            },
+            "dedupe" => new RemoveDuplicatesStep(),
+            "dropmissing" => new DropMissingStep { Column = string.IsNullOrEmpty(_opColumn) ? null : _opColumn },
+            _ => null,
+        };
+
+        if (step is not null)
+        {
+            ApplyStep(step);
+        }
+    }
+
+    private string ColumnOrDefault(string name)
+        => !string.IsNullOrEmpty(name) ? name : CurrentFrame?.Columns.FirstOrDefault()?.Name ?? string.Empty;
+
+    private void ApplyStep(TransformStep step)
+    {
+        _error = null;
+        try
+        {
+            W.Pipeline!.Apply(step);
+            W.Profile = TableProfiler.Profile(W.Pipeline.Current);
+            ResetChartDefaults();
+        }
+        catch (Exception ex) when (ex is TransformException or ArgumentException)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void Undo()
+    {
+        W.Pipeline!.UndoLast();
+        W.Profile = TableProfiler.Profile(W.Pipeline.Current);
+        ResetChartDefaults();
+    }
+
+    private void ResetChartDefaults()
+    {
+        if (!Has(_chartCol1, CategoryColumns) && _chartKind == "bar")
+        {
+            _chartCol1 = CategoryColumns.FirstOrDefault() ?? string.Empty;
+        }
+
+        if (DateColumns.Any() && NumericColumns.Any())
+        {
+            _chartKind = "line";
+            _chartCol1 = DateColumns.First();
+            _chartCol2 = NumericColumns.First();
+        }
+        else if (CategoryColumns.Any() && NumericColumns.Any())
+        {
+            _chartKind = "bar";
+            _chartCol1 = CategoryColumns.First();
+            _chartCol2 = NumericColumns.First();
+        }
+        else if (NumericColumns.Any())
+        {
+            _chartKind = "histogram";
+            _chartCol1 = NumericColumns.First();
+        }
+    }
+
+    private void Next()
+    {
+        _error = null;
+        if (W.Step == 4)
+        {
+            W.Insights = new InsightGenerator().Generate(CurrentFrame!);
+        }
+
+        W.Step = Math.Min(6, W.Step + 1);
+    }
+
+    private void Back()
+    {
+        _error = null;
+        W.Step = Math.Max(1, W.Step - 1);
+    }
+
+    private async Task SaveAsync()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            var project = await Store.CreateProjectAsync(State.CurrentUser!.Id, W.ProjectName);
+            await Store.SaveDatasetAsync(
+                project.Id,
+                string.IsNullOrWhiteSpace(W.DatasetName) ? W.Import!.SourceFileName : W.DatasetName,
+                W.Import!.SourceFileName,
+                W.Import.SourceType.ToString(),
+                CurrentFrame!,
+                W.Pipeline!.SerializeSteps(),
+                W.Insights);
+            State.OpenProject(project.Id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "プロジェクト保存に失敗");
+            _error = $"保存に失敗しました: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

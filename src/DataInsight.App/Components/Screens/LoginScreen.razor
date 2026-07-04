@@ -1,0 +1,76 @@
+@namespace DataInsight.App.Components.Screens
+@inject AuthService Auth
+@inject AppState State
+
+<div class="login-shell">
+    <div class="login-card">
+        <h1>Data Insight Desktop</h1>
+        <p class="muted">データから示唆と次の行動を見つけるアプリ</p>
+
+        <div class="tab-row">
+            <button class="tab @(_registerMode ? "" : "active")" @onclick="() => SetMode(false)">ログイン</button>
+            <button class="tab @(_registerMode ? "active" : "")" @onclick="() => SetMode(true)">新規登録</button>
+        </div>
+
+        <label>ユーザー名</label>
+        <input @bind="_userName" @bind:event="oninput" placeholder="例: taro" />
+
+        <label>パスワード</label>
+        <input type="password" @bind="_password" @bind:event="oninput"
+               placeholder="@(_registerMode ? "6文字以上" : "")" @onkeydown="OnKeyDown" />
+
+        @if (_error is not null)
+        {
+            <p class="error">@_error</p>
+        }
+
+        <button class="primary wide" disabled="@_busy" @onclick="SubmitAsync">
+            @(_registerMode ? "登録してはじめる" : "ログイン")
+        </button>
+
+        <p class="muted small">アカウントとデータはこの PC の中にのみ保存されます。</p>
+    </div>
+</div>
+
+@code {
+    private string _userName = string.Empty;
+    private string _password = string.Empty;
+    private string? _error;
+    private bool _registerMode;
+    private bool _busy;
+
+    private void SetMode(bool register)
+    {
+        _registerMode = register;
+        _error = null;
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await SubmitAsync();
+        }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            var user = _registerMode
+                ? await Auth.RegisterAsync(_userName, _password)
+                : await Auth.LoginAsync(_userName, _password);
+            State.SignIn(user);
+        }
+        catch (AuthException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

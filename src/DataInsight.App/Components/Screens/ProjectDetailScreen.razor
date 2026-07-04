@@ -1,0 +1,185 @@
+@namespace DataInsight.App.Components.Screens
+@using System.Text.Json
+@using Microsoft.Extensions.Logging
+@inject AppState State
+@inject ProjectStore Store
+@inject ILogger<ProjectDetailScreen> Logger
+
+<header class="top-bar">
+    <button class="ghost" @onclick="() => State.GoHome()">← ホーム</button>
+    <span class="brand">@(_project?.Name ?? "プロジェクト")</span>
+    <span class="spacer"></span>
+    <span class="muted">@State.CurrentUser?.UserName さん</span>
+</header>
+
+<main class="content">
+    @if (_project is null)
+    {
+        <p class="muted">読み込み中...</p>
+    }
+    else
+    {
+        <div class="tab-row page-tabs">
+            <button class="tab @(_tab == "data" ? "active" : "")" @onclick="@(() => _tab = "data")">データ</button>
+            <button class="tab @(_tab == "insights" ? "active" : "")" @onclick="@(() => _tab = "insights")">示唆 (@AllInsights.Count)</button>
+            <button class="tab @(_tab == "actions" ? "active" : "")" @onclick="@(() => _tab = "actions")">行動リスト (@DoneCount/@AllActions.Count)</button>
+        </div>
+
+        @if (_tab == "data")
+        {
+            @foreach (var dataset in _project.Datasets)
+            {
+                <section class="panel">
+                    <h3>@dataset.Name</h3>
+                    <p class="muted small">
+                        取込元: @dataset.SourceFileName（@dataset.SourceType）・
+                        @dataset.RowCount.ToString("N0") 行 ・ 取込日時 @dataset.ImportedAt.ToString("yyyy-MM-dd HH:mm")
+                    </p>
+                    @{ var steps = TransformStep.DeserializeList(dataset.TransformStepsJson); }
+                    @if (steps.Count > 0)
+                    {
+                        <div class="history">
+                            <h4>適用済みの変換</h4>
+                            <ol>
+                                @foreach (var step in steps)
+                                {
+                                    <li>@step.Describe()</li>
+                                }
+                            </ol>
+                        </div>
+                    }
+                    @if (_frames.TryGetValue(dataset.Id, out var frame))
+                    {
+                        <DataTablePreview Frame="frame" MaxRows="50" />
+                    }
+                    else
+                    {
+                        <p class="error">データスナップショットを読み込めませんでした。</p>
+                    }
+                </section>
+            }
+        }
+        else if (_tab == "insights")
+        {
+            @if (AllInsights.Count == 0)
+            {
+                <div class="empty-state"><h3>保存された示唆はありません</h3></div>
+            }
+            <div class="insight-list">
+                @foreach (var insight in AllInsights)
+                {
+                    <InsightCard Title="@insight.Title"
+                                 Explanation="@insight.Explanation"
+                                 TypeLabel="@TypeLabelOf(insight)"
+                                 SeverityKey="@InsightCard.SeverityToKey(insight.Severity)"
+                                 SeverityLabel="@InsightCard.SeverityToLabel(insight.Severity)"
+                                 Evidence="EvidenceOf(insight)" />
+                }
+            </div>
+        }
+        else
+        {
+            @if (AllActions.Count == 0)
+            {
+                <div class="empty-state"><h3>行動リストはありません</h3></div>
+            }
+            else
+            {
+                <div class="progress-row">
+                    <div class="progress"><div class="progress-fill" style="width:@(ProgressPercent)%"></div></div>
+                    <span class="muted">@DoneCount / @AllActions.Count 完了</span>
+                </div>
+                @foreach (var insight in AllInsights.Where(i => i.Actions.Count > 0))
+                {
+                    <section class="panel action-group">
+                        <h4>@insight.Title</h4>
+                        @foreach (var action in insight.Actions.OrderBy(a => a.SortOrder))
+                        {
+                            <label class="action-item @(action.IsDone ? "done" : "")">
+                                <input type="checkbox" checked="@action.IsDone"
+                                       @onchange="e => ToggleAsync(action, e.Value is true)" />
+                                <span>
+                                    <strong>@action.Title</strong>
+                                    <br />
+                                    <span class="muted">@action.Description</span>
+                                    @if (action.DoneAt is not null)
+                                    {
+                                        <span class="muted small">（@action.DoneAt.Value.ToString("yyyy-MM-dd HH:mm") 完了）</span>
+                                    }
+                                </span>
+                            </label>
+                        }
+                    </section>
+                }
+            }
+        }
+    }
+</main>
+
+@code {
+    private ProjectEntity? _project;
+    private readonly Dictionary<int, DataFrame> _frames = new();
+    private string _tab = "data";
+
+    private List<InsightEntity> AllInsights =>
+        _project?.Datasets.SelectMany(d => d.Insights).ToList() ?? new List<InsightEntity>();
+
+    private List<ActionItemEntity> AllActions =>
+        AllInsights.SelectMany(i => i.Actions).ToList();
+
+    private int DoneCount => AllActions.Count(a => a.IsDone);
+
+    private int ProgressPercent =>
+        AllActions.Count == 0 ? 0 : (int)Math.Round(100.0 * DoneCount / AllActions.Count);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (State.OpenProjectId is not int projectId)
+        {
+            State.GoHome();
+            return;
+        }
+
+        _project = await Store.GetProjectAsync(projectId);
+        if (_project is null)
+        {
+            State.GoHome();
+            return;
+        }
+
+        foreach (var dataset in _project.Datasets)
+        {
+            try
+            {
+                _frames[dataset.Id] = Store.LoadFrame(dataset);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "スナップショット読込に失敗: dataset={DatasetId}", dataset.Id);
+            }
+        }
+    }
+
+    private string TypeLabelOf(InsightEntity insight)
+        => Enum.TryParse<InsightType>(insight.Type, out var type) ? Insight.TypeLabel(type) : insight.Type;
+
+    private IReadOnlyDictionary<string, string> EvidenceOf(InsightEntity insight)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(insight.EvidenceJson)
+                   ?? new Dictionary<string, string>();
+        }
+        catch (JsonException)
+        {
+            return new Dictionary<string, string>();
+        }
+    }
+
+    private async Task ToggleAsync(ActionItemEntity action, bool isDone)
+    {
+        await Store.SetActionDoneAsync(action.Id, isDone);
+        action.IsDone = isDone;
+        action.DoneAt = isDone ? DateTime.Now : null;
+    }
+}

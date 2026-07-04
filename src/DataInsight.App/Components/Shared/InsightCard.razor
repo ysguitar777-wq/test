@@ -1,0 +1,43 @@
+@namespace DataInsight.App.Components.Shared
+
+<div class="insight-card severity-@SeverityKey">
+    <div class="insight-head">
+        <span class="severity-chip">@SeverityLabel</span>
+        <span class="type-chip">@TypeLabel</span>
+    </div>
+    <h4>@Title</h4>
+    <p class="insight-explanation">@Explanation</p>
+    @if (Evidence.Count > 0)
+    {
+        <dl class="evidence">
+            @foreach (var pair in Evidence)
+            {
+                <dt>@pair.Key</dt>
+                <dd>@pair.Value</dd>
+            }
+        </dl>
+    }
+</div>
+
+@code {
+    [Parameter] public required string Title { get; set; }
+    [Parameter] public required string Explanation { get; set; }
+    [Parameter] public string TypeLabel { get; set; } = string.Empty;
+    [Parameter] public string SeverityKey { get; set; } = "medium";
+    [Parameter] public string SeverityLabel { get; set; } = "中";
+    [Parameter] public IReadOnlyDictionary<string, string> Evidence { get; set; } = new Dictionary<string, string>();
+
+    public static string SeverityToKey(string severity) => severity switch
+    {
+        nameof(InsightSeverity.High) => "high",
+        nameof(InsightSeverity.Low) => "low",
+        _ => "medium",
+    };
+
+    public static string SeverityToLabel(string severity) => severity switch
+    {
+        nameof(InsightSeverity.High) => "重要",
+        nameof(InsightSeverity.Low) => "参考",
+        _ => "注目",
+    };
+}

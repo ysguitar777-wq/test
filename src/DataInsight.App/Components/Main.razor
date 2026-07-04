@@ -1,6 +1,29 @@
 @namespace DataInsight.App.Components
+@inject AppState State
+@implements IDisposable
 
-<div class="app-shell">
-    <h1>Data Insight Desktop</h1>
-    <p>セットアップ完了。ここに画面を実装していきます。</p>
+<div class="app-root">
+    @switch (State.Screen)
+    {
+        case AppScreen.Login:
+            <LoginScreen />
+            break;
+        case AppScreen.Home:
+            <HomeScreen />
+            break;
+        case AppScreen.Wizard:
+            <WizardScreen />
+            break;
+        case AppScreen.ProjectDetail:
+            <ProjectDetailScreen />
+            break;
+    }
 </div>
+
+@code {
+    protected override void OnInitialized() => State.Changed += OnStateChanged;
+
+    private void OnStateChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => State.Changed -= OnStateChanged;
+}

@@ -1,0 +1,87 @@
+@namespace DataInsight.App.Components.Screens
+@inject AppState State
+@inject ProjectStore Store
+
+<header class="top-bar">
+    <span class="brand">Data Insight Desktop</span>
+    <span class="spacer"></span>
+    <span class="muted">@State.CurrentUser?.UserName さん</span>
+    <button class="ghost" @onclick="() => State.SignOut()">ログアウト</button>
+</header>
+
+<main class="content">
+    <div class="page-head">
+        <h2>プロジェクト</h2>
+        <button class="primary" @onclick="() => State.StartWizard()">＋ 新しい分析を始める</button>
+    </div>
+
+    @if (_projects is null)
+    {
+        <p class="muted">読み込み中...</p>
+    }
+    else if (_projects.Count == 0)
+    {
+        <div class="empty-state">
+            <h3>まだプロジェクトがありません</h3>
+            <p>「新しい分析を始める」から CSV / Excel / JSON ファイルを取り込むと、<br />
+                データの整形 → グラフ → 示唆 → 行動リストまでをウィザード形式で進められます。</p>
+        </div>
+    }
+    else
+    {
+        <div class="project-grid">
+            @foreach (var project in _projects)
+            {
+                <div class="project-card">
+                    <h3>@project.Name</h3>
+                    @if (!string.IsNullOrWhiteSpace(project.Description))
+                    {
+                        <p class="muted">@project.Description</p>
+                    }
+                    <p class="muted small">
+                        データセット @project.Datasets.Count 件 ・
+                        @project.Datasets.Sum(d => d.RowCount).ToString("N0") 行 ・
+                        更新 @project.UpdatedAt.ToString("yyyy-MM-dd HH:mm")
+                    </p>
+                    <div class="card-actions">
+                        <button class="primary" @onclick="() => State.OpenProject(project.Id)">開く</button>
+                        @if (_deleteTarget == project.Id)
+                        {
+                            <button class="danger" @onclick="() => DeleteAsync(project.Id)">本当に削除する</button>
+                            <button class="ghost" @onclick="() => _deleteTarget = null">やめる</button>
+                        }
+                        else
+                        {
+                            <button class="ghost" @onclick="() => _deleteTarget = project.Id">削除</button>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</main>
+
+@code {
+    private List<ProjectEntity>? _projects;
+    private int? _deleteTarget;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (State.CurrentUser is not null)
+        {
+            _projects = await Store.ListProjectsAsync(State.CurrentUser.Id);
+        }
+    }
+
+    private async Task DeleteAsync(int projectId)
+    {
+        await Store.DeleteProjectAsync(projectId);
+        _deleteTarget = null;
+        await ReloadAsync();
+    }
+}

@@ -1,0 +1,65 @@
+@namespace DataInsight.App.Components.Shared
+
+@if (Frame is not null)
+{
+    <div class="table-scroll">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    @foreach (var column in Frame.Columns)
+                    {
+                        <th>
+                            <span class="col-name">@column.Name</span>
+                            <span class="type-chip">@TypeLabel(column.Type)</span>
+                        </th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Frame.Rows.Take(MaxRows))
+                {
+                    <tr>
+                        @for (var c = 0; c < Frame.ColumnCount; c++)
+                        {
+                            var cell = row[c];
+                            if (cell is null)
+                            {
+                                <td class="cell-missing">—</td>
+                            }
+                            else if (TableProfiler.IsMismatch(cell, Frame.Columns[c].Type))
+                            {
+                                <td class="cell-mismatch" title="列の型と一致しない値です">@FormatCell(cell)</td>
+                            }
+                            else
+                            {
+                                <td>@FormatCell(cell)</td>
+                            }
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (Frame.RowCount > MaxRows)
+    {
+        <p class="muted small">先頭 @MaxRows 行を表示しています（全 @Frame.RowCount.ToString("N0") 行）</p>
+    }
+}
+
+@code {
+    [Parameter] public DataFrame? Frame { get; set; }
+    [Parameter] public int MaxRows { get; set; } = 100;
+
+    public static string FormatCell(object? cell) => cell switch
+    {
+        null => "—",
+        DateTime dt when dt.TimeOfDay == TimeSpan.Zero => dt.ToString("yyyy-MM-dd"),
+        DateTime dt => dt.ToString("yyyy-MM-dd HH:mm"),
+        double d => d.ToString("0.####"),
+        long l => l.ToString("N0"),
+        bool b => b ? "true" : "false",
+        _ => cell.ToString() ?? string.Empty,
+    };
+
+    public static string TypeLabel(ColumnType type) => ConvertTypeStep.TypeLabel(type);
+}
