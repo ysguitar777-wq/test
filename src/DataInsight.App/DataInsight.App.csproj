@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <!-- Linux/macOS 上でもクロスビルドできるようにする（実行は Windows のみ） -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>DataInsight.App</RootNamespace>
+    <AssemblyName>DataInsightDesktop</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" Version="8.0.100" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DataInsight.Core\DataInsight.Core.csproj" />
+    <ProjectReference Include="..\DataInsight.Data\DataInsight.Data.csproj" />
+  </ItemGroup>
+
+</Project>
